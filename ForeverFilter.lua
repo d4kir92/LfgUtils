@@ -84,6 +84,22 @@ local sectionHeaders = {}
 local hooked = false
 local tooltipHooked = false
 local roleColorHooked = false
+local knownEntries = setmetatable({}, {["__mode"] = "k"})
+
+local function IsSecret(value)
+    return issecretvalue ~= nil and issecretvalue(value) == true
+end
+
+local function IsResultSecret(resultInfo)
+    return resultInfo ~= nil and (IsSecret(resultInfo.hasSelf) or IsSecret(resultInfo.numMembers))
+end
+
+local function AreResultsSecret(results)
+    local resultID = results and results[1]
+    if resultID == nil or IsSecret(resultID) then return resultID ~= nil end
+
+    return IsResultSecret(C_LFGList.GetSearchResultInfo(resultID))
+end
 
 local function GetAvailableClasses()
     return {"WARRIOR", "PALADIN", "SHAMAN", "HUNTER", "ROGUE", "PRIEST", "MAGE", "WARLOCK", "DRUID"}
@@ -196,7 +212,7 @@ end
 
 local function GetMembersInActivityZone(resultID, resultInfo)
     local members = {}
-    if not resultInfo or resultInfo.hasSelf then return members end
+    if not resultInfo or IsResultSecret(resultInfo) or resultInfo.hasSelf then return members end
     local zoneNames = {}
     local hasZone = false
     for _, activityID in ipairs(resultInfo.activityIDs or {}) do
@@ -317,7 +333,7 @@ local function MatchesResult(resultID, state)
 end
 
 local function ApplyFilters(frame)
-    if not frame or not frame.lfgUtilsUnfilteredResults then return end
+    if not frame or not frame.lfgUtilsUnfilteredResults or AreResultsSecret(frame.lfgUtilsUnfilteredResults) then return end
     local state = GetFilterState()
     local filtered = {}
     for _, resultID in ipairs(frame.lfgUtilsUnfilteredResults) do
@@ -385,7 +401,7 @@ end
 local function UpdateTooltipMembers(tooltip, resultID)
     if not tooltip or not resultID or not tooltip.memberPool then return end
     local resultInfo = C_LFGList.GetSearchResultInfo(resultID)
-    if not resultInfo then return end
+    if not resultInfo or IsResultSecret(resultInfo) then return end
     local leaderInfo = C_LFGList.GetSearchResultLeaderInfo(resultID)
     if leaderInfo then DecorateTooltipMember(tooltip.Leader, leaderInfo.classFilename) end
     local classesByName = {}
@@ -419,9 +435,11 @@ local function SetRoleIconClassColor(icon, classFilename, disabled)
 end
 
 local function UpdateSearchEntryRoleColors(entry)
-    if not entry or not entry.resultID or not entry.DataDisplay then return end
+    if not entry then return end
+    knownEntries[entry] = true
+    if not entry.resultID or not entry.DataDisplay then return end
     local resultInfo = C_LFGList.GetSearchResultInfo(entry.resultID)
-    if not resultInfo then return end
+    if not resultInfo or IsResultSecret(resultInfo) then return end
     local disabled = resultInfo.isDelisted == true
     local solo = entry.DataDisplay.Solo
     if solo and solo.Roles then
@@ -473,7 +491,7 @@ end
 local function UpdateSearchEntryZoneIcon(entry)
     if not entry or not entry.resultID or not entry.ActivityName then return end
     local resultInfo = C_LFGList.GetSearchResultInfo(entry.resultID)
-    if #GetMembersInActivityZone(entry.resultID, resultInfo) == 0 then
+    if IsResultSecret(resultInfo) or #GetMembersInActivityZone(entry.resultID, resultInfo) == 0 then
         if entry.LfgUtilsZoneIcon then entry.LfgUtilsZoneIcon:Hide() end
 
         return
@@ -508,7 +526,7 @@ local function UpdateTooltipZone(tooltip, resultID)
     if not tooltip or not resultID then return end
     local resultInfo = C_LFGList.GetSearchResultInfo(resultID)
     local members = GetMembersInActivityZone(resultID, resultInfo)
-    if #members == 0 then
+    if IsResultSecret(resultInfo) or #members == 0 then
         if tooltip.LfgUtilsZoneIcon then
             tooltip.LfgUtilsZoneIcon:Hide()
             tooltip.LfgUtilsZoneText:Hide()
@@ -769,12 +787,59 @@ local function HookDividers(frame)
     hooksecurefunc(frame, "UpdateResults", RestoreDividerStates)
 end
 
+local function ReleaseKnownEntries()
+    for entry in pairs(knownEntries) do
+        entry.resultID = nil
+    end
+end
+
+local function InstallSecretGuard(frame)
+    if frame.lfgUtilsSecretGuard or not frame.UpdateResults then return end
+    frame.lfgUtilsSecretGuard = true
+    local original = frame.UpdateResults
+    frame.UpdateResults = function(sel, ...)
+        if not AreResultsSecret(sel.results) then
+            sel.lfgUtilsRestricted = nil
+
+            return original(sel, ...)
+        end
+
+        sel.lfgUtilsRestricted = true
+        ReleaseKnownEntries()
+        sel.results = {}
+        sel.totalResults = 0
+        original(sel, ...)
+        if sel.NoResultsFound and not sel.searching then sel.NoResultsFound:SetText(LfgUtils:Trans("LID_FOREVERRESTRICTED")) end
+    end
+
+    local events = CreateFrame("Frame")
+    events:RegisterEvent("PLAYER_REGEN_DISABLED")
+    events:RegisterEvent("PLAYER_REGEN_ENABLED")
+    events:RegisterEvent("PLAYER_ENTERING_WORLD")
+    events:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+    events:SetScript(
+        "OnEvent",
+        function()
+            if AreResultsSecret(frame.lfgUtilsUnfilteredResults) then
+                if not frame.lfgUtilsRestricted then
+                    frame.results = frame.lfgUtilsUnfilteredResults
+                    frame:UpdateResults()
+                end
+            elseif frame.lfgUtilsRestricted then
+                frame.lfgUtilsRestricted = nil
+                frame:UpdateResultList()
+            end
+        end
+    )
+end
+
 local function HookBrowseFrame()
     if hooked or not LFGBrowseMixin or not LFGBrowseFrame then return end
     hooked = true
     HookTooltip()
     HookRoleColors()
     HookDividers(LFGBrowseFrame)
+    InstallSecretGuard(LFGBrowseFrame)
     hooksecurefunc(LFGBrowseFrame, "UpdateResultList", function(frame)
         frame.lfgUtilsUnfilteredResults = CopyResults(frame.results)
         ApplyFilters(frame)
