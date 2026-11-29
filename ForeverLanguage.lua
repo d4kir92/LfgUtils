@@ -204,8 +204,6 @@ end
 function Language:ClearStaleResults()
     local frame = self.browseFrame
     if LFGBrowseSearchEntryTooltip then LFGBrowseSearchEntryTooltip:Hide() end
-    frame.searching = true
-    frame.searchFailed = false
     frame.results = {}
     frame.totalResults = 0
     frame.lfgUtilsUnfilteredResults = {}
