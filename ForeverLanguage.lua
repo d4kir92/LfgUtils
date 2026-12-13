@@ -187,14 +187,15 @@ function Language:Search()
     self.searchToken = self.searchToken + 1
     local token = self.searchToken
     self:ClearStaleResults()
-    if self.browseFrame.SearchingSpinner then self.browseFrame.SearchingSpinner:Show() end
-    if self.browseFrame.NoResultsFound then self.browseFrame.NoResultsFound:Hide() end
     self:UpdateButton()
     C_Timer.After(
         self.SEARCH_TIMEOUT,
         function()
             if Language.searching and Language.searchToken == token then
                 Language.searching = false
+                if LfgUtils.ForeverFilter and LfgUtils.ForeverFilter.OnLanguageSearchStateChanged then
+                    LfgUtils.ForeverFilter:OnLanguageSearchStateChanged(false)
+                end
                 Language:UpdateButton()
             end
         end
@@ -202,12 +203,10 @@ function Language:Search()
 end
 
 function Language:ClearStaleResults()
-    local frame = self.browseFrame
     if LFGBrowseSearchEntryTooltip then LFGBrowseSearchEntryTooltip:Hide() end
-    frame.results = {}
-    frame.totalResults = 0
-    frame.lfgUtilsUnfilteredResults = {}
-    if frame.UpdateResults then frame:UpdateResults() end
+    if LfgUtils.ForeverFilter and LfgUtils.ForeverFilter.OnLanguageSearchStateChanged then
+        LfgUtils.ForeverFilter:OnLanguageSearchStateChanged(true)
+    end
 end
 
 function Language:UpdateButton()
@@ -321,7 +320,13 @@ function Language:AddOptions(win, isSectionShown)
 end
 
 function Language:OnEvent(event)
-    if event == "LFG_LIST_SEARCH_RESULTS_RECEIVED" or event == "LFG_LIST_SEARCH_FAILED" then self.searching = false end
+    if event == "LFG_LIST_SEARCH_RESULTS_RECEIVED" or event == "LFG_LIST_SEARCH_FAILED" then
+        local wasSearching = self.searching
+        self.searching = false
+        if wasSearching and LfgUtils.ForeverFilter and LfgUtils.ForeverFilter.OnLanguageSearchStateChanged then
+            LfgUtils.ForeverFilter:OnLanguageSearchStateChanged(false)
+        end
+    end
     self:UpdateButton()
 end
 

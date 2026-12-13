@@ -78,13 +78,28 @@ local instanceZoneNames = {}
 local filterWindow = nil
 local toggleButton = nil
 local browseFrame = nil
+local browseOverlay = nil
 local minLevelControl = nil
 local maxLevelControl = nil
 local sectionHeaders = {}
 local hooked = false
 local tooltipHooked = false
 local roleColorHooked = false
-local knownEntries = setmetatable({}, {["__mode"] = "k"})
+local browseState = {
+    ["unfilteredResults"] = nil,
+    ["filteredResults"] = {},
+    ["overlayActive"] = false,
+    ["restricted"] = false,
+    ["languageSearching"] = false
+}
+local configuredEntries = setmetatable({}, {["__mode"] = "k"})
+local Filter = {}
+LfgUtils.ForeverFilter = Filter
+local ApplyFilters
+local RenderOverlay
+local SetOverlayActive
+local UpdateOverlayButtons
+local ValidateOverlaySelection
 
 local function IsSecret(value)
     return issecretvalue ~= nil and issecretvalue(value) == true
@@ -332,17 +347,29 @@ local function MatchesResult(resultID, state)
     return not foundMember
 end
 
-local function ApplyFilters(frame)
-    if not frame or not frame.lfgUtilsUnfilteredResults or AreResultsSecret(frame.lfgUtilsUnfilteredResults) then return end
-    local state = GetFilterState()
-    local filtered = {}
-    for _, resultID in ipairs(frame.lfgUtilsUnfilteredResults) do
-        if MatchesResult(resultID, state) then table.insert(filtered, resultID) end
+ApplyFilters = function()
+    if not browseFrame or not browseOverlay then return end
+    local unfiltered = browseState.unfilteredResults
+    if AreResultsSecret(unfiltered) then
+        browseState.restricted = true
+        SetOverlayActive(false)
+
+        return
     end
-    SortResults(filtered)
-    frame.results = filtered
-    frame.totalResults = #filtered
-    frame:UpdateResults()
+
+    browseState.restricted = false
+    SetOverlayActive(true)
+    local filtered = {}
+    if unfiltered then
+        local state = GetFilterState()
+        for _, resultID in ipairs(unfiltered) do
+            if MatchesResult(resultID, state) then table.insert(filtered, resultID) end
+        end
+        SortResults(filtered)
+    end
+
+    browseState.filteredResults = filtered
+    RenderOverlay()
 end
 
 local function AreAllEnabled(prefix, tokens)
@@ -435,9 +462,7 @@ local function SetRoleIconClassColor(icon, classFilename, disabled)
 end
 
 local function UpdateSearchEntryRoleColors(entry)
-    if not entry then return end
-    knownEntries[entry] = true
-    if not entry.resultID or not entry.DataDisplay then return end
+    if not entry or not entry.resultID or not entry.DataDisplay then return end
     local resultInfo = C_LFGList.GetSearchResultInfo(entry.resultID)
     if not resultInfo or IsResultSecret(resultInfo) then return end
     local disabled = resultInfo.isDelisted == true
@@ -736,98 +761,420 @@ local function UpdateDividerIcons(button, collapsed)
     if button.CollapseIcon then button.CollapseIcon:SetShown(not collapsed) end
 end
 
-local function OnDividerClick(button)
-    local node = button.GetElementData and button:GetElementData()
-    local data = node and node.GetData and node:GetData()
-    if not data or not data.dividerType then return end
-    LfgUtils:SetConfig(GetDividerKey(data.dividerType), node:IsCollapsed() == true)
+local function GetSelectedOverlayResultID()
+    if not browseOverlay or not browseOverlay.selectionBehavior or not browseOverlay.selectionBehavior:HasSelection() then return nil end
+    local selected = browseOverlay.selectionBehavior:GetSelectedElementData()
+    local element = selected and selected[1]
+
+    return element and element.data and element.data.resultID or nil
 end
 
-local function OnBrowseFrameInitialized(_, button, node)
-    local data = node and node.GetData and node:GetData()
-    if not data or not data.dividerType then return end
-    button:HookScript("OnClick", OnDividerClick)
-    UpdateDividerIcons(button, node:IsCollapsed() == true)
-end
+UpdateOverlayButtons = function()
+    if not browseOverlay then return end
+    local selectedResultID = GetSelectedOverlayResultID()
+    local hasSelection = selectedResultID ~= nil
+    local inviteText = GROUP_INVITE or "Invite"
+    local inviteFunc = nil
+    if LFGBrowseUtil_GetInviteActionForResult then
+        inviteText, inviteFunc = LFGBrowseUtil_GetInviteActionForResult(selectedResultID)
+    end
 
-local function SaveDividerStates(dataProvider)
-    if not dataProvider or not dataProvider.GetChildrenNodes then return end
-    for _, node in ipairs(dataProvider:GetChildrenNodes()) do
-        local data = node:GetData()
-        if data and data.dividerType then LfgUtils:SetConfig(GetDividerKey(data.dividerType), node:IsCollapsed() == true) end
+    if browseOverlay.GroupInviteButton then
+        browseOverlay.GroupInviteButton:SetText(inviteText or GROUP_INVITE or "Invite")
+        browseOverlay.GroupInviteButton.inviteFunc = inviteFunc
+        browseOverlay.GroupInviteButton:SetEnabled(hasSelection and inviteFunc ~= nil)
+    end
+
+    if browseOverlay.SendMessageButton then
+        browseOverlay.SendMessageButton:SetEnabled(hasSelection)
     end
 end
 
-local function RestoreDividerStates(frame)
-    local dataProvider = frame.ScrollBox and frame.ScrollBox:GetDataProvider()
-    if frame.lfgUtilsDividerProvider ~= dataProvider then SaveDividerStates(frame.lfgUtilsDividerProvider) end
-    frame.lfgUtilsDividerProvider = dataProvider
-    if not dataProvider or not dataProvider.GetChildrenNodes then return end
-    local changed = false
-    for _, node in ipairs(dataProvider:GetChildrenNodes()) do
-        local data = node:GetData()
-        if data and data.dividerType and LfgUtils:GetConfig(GetDividerKey(data.dividerType), false) and not node:IsCollapsed() then
-            node:SetCollapsed(true, false, true)
-            changed = true
+ValidateOverlaySelection = function()
+    if not browseOverlay or not browseOverlay.selectionBehavior then return end
+    local selectedResultID = GetSelectedOverlayResultID()
+    if not selectedResultID then return end
+    local searchResultInfo = C_LFGList.GetSearchResultInfo(selectedResultID)
+    if not searchResultInfo or IsResultSecret(searchResultInfo) or searchResultInfo.isDelisted then
+        browseOverlay.selectionBehavior:ClearSelections()
+    end
+
+    UpdateOverlayButtons()
+end
+
+local function OpenOverlayEntryMenu(searchEntry)
+    if not searchEntry or not searchEntry.resultID or not MenuUtil or not MenuUtil.CreateContextMenu then return end
+    local searchResultInfo = C_LFGList.GetSearchResultInfo(searchEntry.resultID)
+    if not searchResultInfo or IsResultSecret(searchResultInfo) then return end
+    MenuUtil.CreateContextMenu(
+        searchEntry,
+        function(_, rootDescription)
+            rootDescription:CreateTitle(searchResultInfo.leaderName)
+            local sendMessageButton = rootDescription:CreateButton(
+                SEND_MESSAGE,
+                function()
+                    if ChatFrameUtil and ChatFrameUtil.SendTell then ChatFrameUtil.SendTell(searchResultInfo.leaderName) end
+                end
+            )
+            sendMessageButton:SetEnabled(searchResultInfo.leaderName ~= nil)
+            local inviteText, inviteFunc = LFGBrowseUtil_GetInviteActionForResult(searchEntry.resultID)
+            local inviteButton = rootDescription:CreateButton(inviteText, inviteFunc)
+            inviteButton:SetEnabled(inviteFunc ~= nil)
+            if LFGBrowseUtil_ReportListing then
+                rootDescription:CreateButton(
+                    LFG_LIST_REPORT_GROUP_FOR,
+                    function() LFGBrowseUtil_ReportListing(searchEntry.resultID, searchResultInfo.leaderName) end
+                )
+            end
+
+            if LFGBrowseUtil_ReportAdvertisement then
+                rootDescription:CreateButton(
+                    REPORT_GROUP_FINDER_ADVERTISEMENT,
+                    function() LFGBrowseUtil_ReportAdvertisement(searchEntry.resultID, searchResultInfo.leaderName) end
+                )
+            end
+        end
+    )
+end
+
+local function OnOverlayEntryClick(entry, button)
+    if entry.isDelisted or entry.hasSelf then return end
+    PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+    if button == "LeftButton" then
+        if browseOverlay and browseOverlay.selectionBehavior then browseOverlay.selectionBehavior:ToggleSelect(entry) end
+    elseif button == "RightButton" then
+        OpenOverlayEntryMenu(entry)
+    end
+end
+
+local function OnOverlayDelistClick()
+    PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+    if C_LFGList.HasActiveEntryInfo() then
+        C_LFGList.RemoveListing()
+        if LfgUtils.ForeverLanguage and LfgUtils.ForeverLanguage.Search then LfgUtils.ForeverLanguage:Search() end
+    end
+end
+
+local function ConfigureOverlayEntry(entry)
+    if configuredEntries[entry] then return end
+    configuredEntries[entry] = true
+    if entry.UnregisterAllEvents then entry:UnregisterAllEvents() end
+    entry:SetScript("OnEvent", nil)
+    entry:SetScript("OnClick", OnOverlayEntryClick)
+    local delist = entry.DataDisplay and entry.DataDisplay.DelistButton
+    if delist then delist:SetScript("OnClick", OnOverlayDelistClick) end
+end
+
+local function SetNativeWidgetsSuppressed(suppressed)
+    if not browseFrame then return end
+    local alpha = suppressed and 0 or 1
+    if browseFrame.ScrollBox then browseFrame.ScrollBox:SetShown(not suppressed) end
+    if browseFrame.ScrollBar then browseFrame.ScrollBar:SetAlpha(alpha) end
+    if browseFrame.NoResultsFound then browseFrame.NoResultsFound:SetAlpha(alpha) end
+    if browseFrame.SearchingSpinner then browseFrame.SearchingSpinner:SetAlpha(alpha) end
+    if browseFrame.SendMessageButton then browseFrame.SendMessageButton:SetAlpha(alpha) end
+    if browseFrame.GroupInviteButton then browseFrame.GroupInviteButton:SetAlpha(alpha) end
+end
+
+SetOverlayActive = function(active)
+    if not browseOverlay then return end
+    browseState.overlayActive = active == true
+    browseOverlay:SetShown(browseState.overlayActive)
+    SetNativeWidgetsSuppressed(browseState.overlayActive)
+    if not browseState.overlayActive then
+        if browseOverlay.selectionBehavior then browseOverlay.selectionBehavior:ClearSelections() end
+        if browseOverlay.ScrollBox then browseOverlay.ScrollBox:RemoveDataProvider() end
+    end
+end
+
+local function IsSearching()
+    return (browseFrame and browseFrame.searching == true) or browseState.languageSearching == true
+end
+
+RenderOverlay = function()
+    if not browseOverlay or not browseState.overlayActive then return end
+    browseOverlay.selectionBehavior:ClearSelections()
+    browseOverlay.ScrollBox:RemoveDataProvider()
+    if IsSearching() then
+        if browseOverlay.SearchingSpinner then browseOverlay.SearchingSpinner:Show() end
+        if browseOverlay.NoResultsFound then browseOverlay.NoResultsFound:Hide() end
+        UpdateOverlayButtons()
+
+        return
+    end
+
+    if browseOverlay.SearchingSpinner then browseOverlay.SearchingSpinner:Hide() end
+    local results = browseState.filteredResults
+    local searchFailed = browseFrame and browseFrame.searchFailed == true
+    if #results == 0 or searchFailed then
+        if browseOverlay.NoResultsFound then
+            browseOverlay.NoResultsFound:Show()
+            browseOverlay.NoResultsFound:SetText(searchFailed and LFG_LIST_SEARCH_FAILED or LFG_LIST_NO_RESULTS_FOUND)
+        end
+
+        UpdateOverlayButtons()
+
+        return
+    end
+
+    if browseOverlay.NoResultsFound then browseOverlay.NoResultsFound:Hide() end
+    local dataProvider = CreateTreeDataProvider()
+    local currentSubtree = nil
+    local currentCategory = nil
+    for index = 1, #results do
+        local resultID = results[index]
+        local searchResultInfo = C_LFGList.GetSearchResultInfo(resultID)
+        if searchResultInfo and not IsResultSecret(searchResultInfo) then
+            local dividerCategory = nil
+            if not searchResultInfo.hasSelf then
+                if (searchResultInfo.numMembers or 1) <= 1 then
+                    dividerCategory = LFGVanillaBrowseDividerType.CategorySolo
+                else
+                    dividerCategory = LFGVanillaBrowseDividerType.CategoryGroup
+                end
+            end
+
+            if LFGVANILLA_SETTING_BROWSE_SHOW_COLLAPSIBLE_CATEGORIES and dividerCategory and dividerCategory ~= currentCategory then
+                currentCategory = dividerCategory
+                currentSubtree = dataProvider:Insert({["index"] = nil, ["dividerType"] = dividerCategory})
+                if LfgUtils:GetConfig(GetDividerKey(dividerCategory), false) then currentSubtree:SetCollapsed(true, false, true) end
+            end
+
+            if currentSubtree then
+                currentSubtree:Insert({["index"] = index, ["resultID"] = resultID, ["category"] = dividerCategory})
+            else
+                dataProvider:Insert({["index"] = index, ["resultID"] = resultID})
+            end
         end
     end
 
-    if not changed then return end
-    dataProvider:Invalidate()
-    frame.ScrollBox:ForEachFrame(function(button, node)
-        local data = node and node.GetData and node:GetData()
-        if data and data.dividerType then UpdateDividerIcons(button, node:IsCollapsed() == true) end
-    end)
+    browseOverlay.ScrollBox:SetDataProvider(dataProvider, ScrollBoxConstants and ScrollBoxConstants.RetainScrollPosition)
+    UpdateOverlayButtons()
 end
 
-local function HookDividers(frame)
-    local view = frame.ScrollBox and frame.ScrollBox:GetView()
-    if not view or not view.RegisterCallback or not ScrollBoxListViewMixin then return end
-    view:RegisterCallback(ScrollBoxListViewMixin.Event.OnInitializedFrame, OnBrowseFrameInitialized, LfgUtils)
-    hooksecurefunc(frame, "UpdateResults", RestoreDividerStates)
-end
+local function CreateBrowseOverlay(frame)
+    if browseOverlay or not frame or not frame.ScrollBox or not ScrollUtil or not CreateScrollBoxListTreeListView or not CreateTreeDataProvider then return end
+    local overlay = CreateFrame("Frame", "LfgUtilsBrowseOverlay", frame)
+    overlay:SetAllPoints(frame)
+    overlay:SetFrameLevel(frame.ScrollBox:GetFrameLevel() + 5)
+    overlay:EnableMouse(false)
 
-local function ReleaseKnownEntries()
-    for entry in pairs(knownEntries) do
-        entry.resultID = nil
+    local scrollBox = CreateFrame("Frame", "LfgUtilsBrowseScrollBox", overlay, "WowScrollBoxList")
+    scrollBox:EnableMouse(true)
+    local leftOffset = frame.ScrollBox.AnchorOffsetLeft or 7
+    local topOffset = frame.ScrollBox.AnchorOffsetTop or -112
+    local rightOffset = frame.ScrollBox.AnchorOffsetRight or -6
+    local bottomOffset = frame.ScrollBox.AnchorOffsetBottom or 40
+    local scrollBarWidth = frame.ScrollBox.ScrollBarWidth or 16
+
+    local scrollBarBlocker = CreateFrame("Frame", nil, overlay)
+    if frame.ScrollBar then
+        scrollBarBlocker:SetAllPoints(frame.ScrollBar)
+        scrollBarBlocker:SetFrameLevel(math.max(overlay:GetFrameLevel(), frame.ScrollBar:GetFrameLevel() + 1))
+        scrollBarBlocker:EnableMouse(true)
     end
-end
 
-local function InstallSecretGuard(frame)
-    if frame.lfgUtilsSecretGuard or not frame.UpdateResults then return end
-    frame.lfgUtilsSecretGuard = true
-    local original = frame.UpdateResults
-    frame.UpdateResults = function(sel, ...)
-        if not AreResultsSecret(sel.results) then
-            sel.lfgUtilsRestricted = nil
+    local scrollBar = CreateFrame("EventFrame", "LfgUtilsBrowseScrollBar", overlay, "MinimalScrollBar")
+    scrollBar:SetFrameLevel(scrollBarBlocker:GetFrameLevel() + 2)
+    scrollBar:SetPoint("TOPLEFT", scrollBox, "TOPRIGHT", 2, -4)
+    scrollBar:SetPoint("BOTTOMLEFT", scrollBox, "BOTTOMRIGHT", 0, 2)
 
-            return original(sel, ...)
+    local view = CreateScrollBoxListTreeListView(0, 0, 0, 0, 0, 0)
+    view:SetElementFactory(
+        function(factory, elementData)
+            local data = elementData.data
+            if data.dividerType then
+                factory(
+                    "LFGBrowseSearchEntryGroupingTemplate",
+                    function(entryFrame, elementNode)
+                        if data.dividerType == LFGVanillaBrowseDividerType.CategorySolo then
+                            entryFrame.CategoryLabel:SetText(LFG_LIST_CATEGORY_SOLO_PLAYERS)
+                        elseif data.dividerType == LFGVanillaBrowseDividerType.CategoryGroup then
+                            entryFrame.CategoryLabel:SetText(LFG_LIST_CATEGORY_GROUPS)
+                        else
+                            entryFrame.CategoryLabel:Hide()
+                        end
+
+                        UpdateDividerIcons(entryFrame, elementNode:IsCollapsed() == true)
+                        entryFrame:SetScript(
+                            "OnClick",
+                            function(button)
+                                elementNode:ToggleCollapsed(false, TreeDataProviderConstants and TreeDataProviderConstants.DoInvalidation)
+                                local collapsed = elementNode:IsCollapsed() == true
+                                UpdateDividerIcons(button, collapsed)
+                                LfgUtils:SetConfig(GetDividerKey(data.dividerType), collapsed)
+                            end
+                        )
+                    end
+                )
+            elseif data.category then
+                factory(
+                    "LFGBrowseNestedSearchEntryTemplate",
+                    function(entryFrame, elementNode)
+                        ConfigureOverlayEntry(entryFrame)
+                        LFGBrowseSearchEntry_Init(entryFrame, elementNode.data, overlay)
+                    end
+                )
+            else
+                factory(
+                    "LFGBrowseSearchEntryTemplate",
+                    function(entryFrame, elementNode)
+                        ConfigureOverlayEntry(entryFrame)
+                        LFGBrowseSearchEntry_Init(entryFrame, elementNode.data, overlay)
+                    end
+                )
+            end
         end
+    )
 
-        sel.lfgUtilsRestricted = true
-        ReleaseKnownEntries()
-        sel.results = {}
-        sel.totalResults = 0
-        original(sel, ...)
-        if sel.NoResultsFound and not sel.searching then sel.NoResultsFound:SetText(LfgUtils:Trans("LID_FOREVERRESTRICTED")) end
+    ScrollUtil.InitScrollBoxListWithScrollBar(scrollBox, scrollBar, view)
+    local anchorsWithBar = {
+        CreateAnchor("TOPLEFT", frame, "TOPLEFT", leftOffset, topOffset),
+        CreateAnchor("BOTTOMRIGHT", frame, "BOTTOMRIGHT", rightOffset - scrollBarWidth, bottomOffset)
+    }
+    local anchorsWithoutBar = {
+        anchorsWithBar[1],
+        CreateAnchor("BOTTOMRIGHT", frame, "BOTTOMRIGHT", rightOffset, bottomOffset)
+    }
+    ScrollUtil.AddManagedScrollBarVisibilityBehavior(scrollBox, scrollBar, anchorsWithBar, anchorsWithoutBar)
+
+    local selectionBehavior = ScrollUtil.AddSelectionBehavior(scrollBox, SelectionBehaviorFlags.Deselectable)
+    selectionBehavior:RegisterCallback(
+        SelectionBehaviorMixin.Event.OnSelectionChanged,
+        function(_, elementData, selected)
+            local entryFrame = scrollBox:FindFrame(elementData)
+            if entryFrame and LFGBrowseSearchEntry_SetSelection then LFGBrowseSearchEntry_SetSelection(entryFrame, selected) end
+            UpdateOverlayButtons()
+        end,
+        overlay
+    )
+
+    local noResults = overlay:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+    noResults:SetWidth(240)
+    if frame.BackgroundArt then
+        noResults:SetPoint("TOP", frame.BackgroundArt, "TOP", 0, -40)
+    else
+        noResults:SetPoint("TOP", overlay, "TOP", 0, -120)
+    end
+    noResults:Hide()
+
+    local spinner = nil
+    if frame.SearchingSpinner then
+        local spinnerTemplate = DoesTemplateExist and DoesTemplateExist("LoadingSpinnerTemplate") and "LoadingSpinnerTemplate" or nil
+        spinner = CreateFrame("Frame", "LfgUtilsBrowseSpinner", overlay, spinnerTemplate)
+        spinner:SetAllPoints(frame.SearchingSpinner)
+        spinner.Label = spinner:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+        spinner.Label:SetPoint("BOTTOM", spinner, "TOP", 0, 0)
+        spinner.Label:SetText(SEARCHING or "Searching")
+        spinner:Hide()
     end
 
+    local sendButton = nil
+    if frame.SendMessageButton then
+        sendButton = CreateFrame("Button", "LfgUtilsSendMessageButton", overlay, "UIPanelButtonTemplate")
+        sendButton:SetAllPoints(frame.SendMessageButton)
+        sendButton:SetFrameLevel(math.max(overlay:GetFrameLevel(), frame.SendMessageButton:GetFrameLevel() + 3))
+        sendButton:SetText(SEND_MESSAGE or "Send Message")
+        sendButton:SetScript(
+            "OnClick",
+            function()
+                local resultID = GetSelectedOverlayResultID()
+                if not resultID then return end
+                local searchResultInfo = C_LFGList.GetSearchResultInfo(resultID)
+                if searchResultInfo and not IsResultSecret(searchResultInfo) and searchResultInfo.leaderName and ChatFrameUtil and ChatFrameUtil.SendTell then
+                    ChatFrameUtil.SendTell(searchResultInfo.leaderName)
+                end
+            end
+        )
+    end
+
+    local inviteButton = nil
+    if frame.GroupInviteButton then
+        inviteButton = CreateFrame("Button", "LfgUtilsGroupInviteButton", overlay, "UIPanelButtonTemplate")
+        inviteButton:SetAllPoints(frame.GroupInviteButton)
+        inviteButton:SetFrameLevel(math.max(overlay:GetFrameLevel(), frame.GroupInviteButton:GetFrameLevel() + 3))
+        inviteButton:SetText(GROUP_INVITE or "Invite")
+        inviteButton:SetScript(
+            "OnClick",
+            function(sel)
+                if sel.inviteFunc then sel.inviteFunc() end
+            end
+        )
+    end
+
+    overlay.ScrollBox = scrollBox
+    overlay.ScrollBar = scrollBar
+    overlay.selectionBehavior = selectionBehavior
+    overlay.NoResultsFound = noResults
+    overlay.SearchingSpinner = spinner
+    overlay.SendMessageButton = sendButton
+    overlay.GroupInviteButton = inviteButton
+    browseOverlay = overlay
+    UpdateOverlayButtons()
+end
+
+local function SyncResultsFromBlizzard(frame)
+    browseState.unfilteredResults = CopyResults(frame and frame.results)
+    ApplyFilters()
+end
+
+local function SyncResultsFromAPI()
+    if not C_LFGList or not C_LFGList.GetFilteredSearchResults then return end
+    local _, results = C_LFGList.GetFilteredSearchResults()
+    if AreResultsSecret(results) then
+        browseState.restricted = true
+        SetOverlayActive(false)
+
+        return
+    end
+
+    local copy = CopyResults(results)
+    if LFGBrowseUtil_SortSearchResults then LFGBrowseUtil_SortSearchResults(copy) end
+    browseState.unfilteredResults = copy
+    ApplyFilters()
+end
+
+function Filter:OnLanguageSearchStateChanged(searching)
+    browseState.languageSearching = searching == true
+    if browseState.languageSearching then
+        browseState.unfilteredResults = {}
+        browseState.filteredResults = {}
+        RenderOverlay()
+    else
+        ApplyFilters()
+    end
+end
+
+local function InstallOverlayEvents()
     local events = CreateFrame("Frame")
     events:RegisterEvent("PLAYER_REGEN_DISABLED")
     events:RegisterEvent("PLAYER_REGEN_ENABLED")
     events:RegisterEvent("PLAYER_ENTERING_WORLD")
     events:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+    events:RegisterEvent("LFG_LIST_SEARCH_RESULT_UPDATED")
     events:SetScript(
         "OnEvent",
-        function()
-            if AreResultsSecret(frame.lfgUtilsUnfilteredResults) then
-                if not frame.lfgUtilsRestricted then
-                    frame.results = frame.lfgUtilsUnfilteredResults
-                    frame:UpdateResults()
-                end
-            elseif frame.lfgUtilsRestricted then
-                frame.lfgUtilsRestricted = nil
-                frame:UpdateResultList()
+        function(_, event, resultID)
+            if event == "LFG_LIST_SEARCH_RESULT_UPDATED" then
+                if not browseState.overlayActive or not browseOverlay or AreResultsSecret(browseState.unfilteredResults) then return end
+                ValidateOverlaySelection()
+                browseOverlay.ScrollBox:ForEachFrame(
+                    function(entryFrame)
+                        if resultID ~= nil and entryFrame.resultID == resultID then LFGBrowseSearchEntry_Update(entryFrame) end
+                    end
+                )
+
+                return
+            end
+
+            local probe = browseState.unfilteredResults
+            if (not probe or #probe == 0) and browseFrame then probe = browseFrame.results end
+            if AreResultsSecret(probe) then
+                browseState.restricted = true
+                SetOverlayActive(false)
+            elseif browseState.restricted then
+                browseState.restricted = false
+                SyncResultsFromAPI()
             end
         end
     )
@@ -836,20 +1183,22 @@ end
 local function HookBrowseFrame()
     if hooked or not LFGBrowseMixin or not LFGBrowseFrame then return end
     hooked = true
+    browseFrame = LFGBrowseFrame
     HookTooltip()
     HookRoleColors()
-    HookDividers(LFGBrowseFrame)
-    InstallSecretGuard(LFGBrowseFrame)
-    hooksecurefunc(LFGBrowseFrame, "UpdateResultList", function(frame)
-        frame.lfgUtilsUnfilteredResults = CopyResults(frame.results)
-        ApplyFilters(frame)
-    end)
+    CreateBrowseOverlay(LFGBrowseFrame)
+    InstallOverlayEvents()
+    hooksecurefunc(LFGBrowseFrame, "UpdateResultList", SyncResultsFromBlizzard)
+    hooksecurefunc(
+        LFGBrowseFrame,
+        "UpdateResults",
+        function(frame)
+            if frame and frame.searching and browseState.overlayActive then RenderOverlay() end
+        end
+    )
     CreateFilterWindow()
     LfgUtils.ForeverLanguage:Install(LFGBrowseFrame)
-    if LFGBrowseFrame.results then
-        LFGBrowseFrame.lfgUtilsUnfilteredResults = CopyResults(LFGBrowseFrame.results)
-        ApplyFilters(LFGBrowseFrame)
-    end
+    SyncResultsFromBlizzard(LFGBrowseFrame)
 end
 
 LAYOUT.onChange = function()
