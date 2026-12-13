@@ -24,7 +24,8 @@ local LAYOUT = {
         {["key"] = "CLASSES", ["label"] = CLASS or "Class"},
         {["key"] = "LEVEL", ["label"] = LEVEL or "Level"},
         {["key"] = "LOCATION", ["label"] = "LID_FILTERLOCATION"},
-        {["key"] = "SORTING", ["label"] = "LID_FILTERSORTING"}
+        {["key"] = "SORTING", ["label"] = "LID_FILTERSORTING"},
+        {["key"] = "WHISPER", ["label"] = "LID_WHISPERSECTION", ["hidden"] = true}
     }
 }
 local SORT_DROPDOWN_WIDTH = 100
@@ -742,6 +743,10 @@ local function CreateFilterWindow()
     AddSection("SORTING")
     AddSortDropdown("LID_FILTERSORT", "FOREVER_SORT", "NEAR", "NONE", "LID_FILTERDEFAULT")
     AddSortDropdown("LID_FILTERTHENBY", "FOREVER_THEN", "LEVEL", "NONE", "LID_FILTERNONE")
+    if LfgUtils.ForeverWhisper then
+        AddSection("WHISPER")
+        LfgUtils.ForeverWhisper:AddOptions(filterWindow, false)
+    end
     LfgUtils:ApplyFilterLayout(filterWindow, LAYOUT, sectionHeaders)
     filterWindow:ResumeLayout()
     toggleButton = LfgUtils:CreateFilterToggle(LFGParentFrame, "LfgUtilsForeverFilterToggle", UpdateVisibility)
@@ -779,10 +784,20 @@ UpdateOverlayButtons = function()
         inviteText, inviteFunc = LFGBrowseUtil_GetInviteActionForResult(selectedResultID)
     end
 
+    local whisper = LfgUtils.ForeverWhisper
+    local useWhisperInvite = whisper ~= nil and whisper:IsInsteadOfInvite()
+    local searchResultInfo = hasSelection and C_LFGList and C_LFGList.GetSearchResultInfo and C_LFGList.GetSearchResultInfo(selectedResultID) or nil
+    local canWhisper = whisper ~= nil and whisper:CanWhisperResult(searchResultInfo)
+
     if browseOverlay.GroupInviteButton then
-        browseOverlay.GroupInviteButton:SetText(inviteText or GROUP_INVITE or "Invite")
         browseOverlay.GroupInviteButton.inviteFunc = inviteFunc
-        browseOverlay.GroupInviteButton:SetEnabled(hasSelection and inviteFunc ~= nil)
+        if useWhisperInvite then
+            browseOverlay.GroupInviteButton:SetText(LfgUtils:Trans("LID_WHISPERINVITEBUTTON"))
+            browseOverlay.GroupInviteButton:SetEnabled(canWhisper or (hasSelection and inviteFunc ~= nil))
+        else
+            browseOverlay.GroupInviteButton:SetText(inviteText or GROUP_INVITE or "Invite")
+            browseOverlay.GroupInviteButton:SetEnabled(hasSelection and inviteFunc ~= nil)
+        end
     end
 
     if browseOverlay.SendMessageButton then
@@ -810,16 +825,30 @@ local function OpenOverlayEntryMenu(searchEntry)
         searchEntry,
         function(_, rootDescription)
             rootDescription:CreateTitle(searchResultInfo.leaderName)
+            local whisper = LfgUtils.ForeverWhisper
             local sendMessageButton = rootDescription:CreateButton(
                 SEND_MESSAGE,
                 function()
-                    if ChatFrameUtil and ChatFrameUtil.SendTell then ChatFrameUtil.SendTell(searchResultInfo.leaderName) end
+                    if whisper then
+                        whisper:HandleSendMessage(searchEntry.resultID, browseFrame, searchResultInfo)
+                    elseif ChatFrameUtil and ChatFrameUtil.SendTell then
+                        ChatFrameUtil.SendTell(searchResultInfo.leaderName)
+                    end
                 end
             )
             sendMessageButton:SetEnabled(searchResultInfo.leaderName ~= nil)
             local inviteText, inviteFunc = LFGBrowseUtil_GetInviteActionForResult(searchEntry.resultID)
-            local inviteButton = rootDescription:CreateButton(inviteText, inviteFunc)
-            inviteButton:SetEnabled(inviteFunc ~= nil)
+            if whisper and whisper:IsInsteadOfInvite() then
+                local canWhisper = whisper:CanWhisperResult(searchResultInfo)
+                local inviteButton = rootDescription:CreateButton(
+                    LfgUtils:Trans("LID_WHISPERINVITEBUTTON"),
+                    function() whisper:HandleInvite(searchEntry.resultID, inviteFunc, browseFrame, searchResultInfo) end
+                )
+                inviteButton:SetEnabled(canWhisper or inviteFunc ~= nil)
+            else
+                local inviteButton = rootDescription:CreateButton(inviteText, inviteFunc)
+                inviteButton:SetEnabled(inviteFunc ~= nil)
+            end
             if LFGBrowseUtil_ReportListing then
                 rootDescription:CreateButton(
                     LFG_LIST_REPORT_GROUP_FOR,
@@ -1080,10 +1109,34 @@ local function CreateBrowseOverlay(frame)
             function()
                 local resultID = GetSelectedOverlayResultID()
                 if not resultID then return end
+                if LfgUtils.ForeverWhisper then
+                    LfgUtils.ForeverWhisper:HandleSendMessage(resultID, frame)
+
+                    return
+                end
+
                 local searchResultInfo = C_LFGList.GetSearchResultInfo(resultID)
                 if searchResultInfo and not IsResultSecret(searchResultInfo) and searchResultInfo.leaderName and ChatFrameUtil and ChatFrameUtil.SendTell then
                     ChatFrameUtil.SendTell(searchResultInfo.leaderName)
                 end
+            end
+        )
+        sendButton:SetScript(
+            "OnEnter",
+            function(sel)
+                if LfgUtils.ForeverWhisper then LfgUtils.ForeverWhisper:ShowButtonTooltip(sel, GetSelectedOverlayResultID(), frame, false) end
+            end
+        )
+        sendButton:SetScript(
+            "OnLeave",
+            function(sel)
+                if GameTooltip and GameTooltip:GetOwner() == sel then GameTooltip:Hide() end
+            end
+        )
+        sendButton:SetScript(
+            "OnHide",
+            function(sel)
+                if GameTooltip and GameTooltip:GetOwner() == sel then GameTooltip:Hide() end
             end
         )
     end
@@ -1097,7 +1150,32 @@ local function CreateBrowseOverlay(frame)
         inviteButton:SetScript(
             "OnClick",
             function(sel)
+                local resultID = GetSelectedOverlayResultID()
+                if LfgUtils.ForeverWhisper then
+                    LfgUtils.ForeverWhisper:HandleInvite(resultID, sel.inviteFunc, frame)
+
+                    return
+                end
+
                 if sel.inviteFunc then sel.inviteFunc() end
+            end
+        )
+        inviteButton:SetScript(
+            "OnEnter",
+            function(sel)
+                if LfgUtils.ForeverWhisper then LfgUtils.ForeverWhisper:ShowButtonTooltip(sel, GetSelectedOverlayResultID(), frame, true) end
+            end
+        )
+        inviteButton:SetScript(
+            "OnLeave",
+            function(sel)
+                if GameTooltip and GameTooltip:GetOwner() == sel then GameTooltip:Hide() end
+            end
+        )
+        inviteButton:SetScript(
+            "OnHide",
+            function(sel)
+                if GameTooltip and GameTooltip:GetOwner() == sel then GameTooltip:Hide() end
             end
         )
     end
@@ -1132,6 +1210,10 @@ local function SyncResultsFromAPI()
     if LFGBrowseUtil_SortSearchResults then LFGBrowseUtil_SortSearchResults(copy) end
     browseState.unfilteredResults = copy
     ApplyFilters()
+end
+
+function Filter:OnWhisperSettingsChanged()
+    UpdateOverlayButtons()
 end
 
 function Filter:OnLanguageSearchStateChanged(searching)

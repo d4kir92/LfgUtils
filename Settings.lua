@@ -116,6 +116,14 @@ function LfgUtils:InitSettings()
 
 		if LfgUtils:GetWoWBuild() == "RETAIL" and not LfgUtils:IsForever() then AddCheckbox("LFGQUICKAPPLY", true) end
 	end
+	if LfgUtils.ForeverWhisper then
+		settingsWindow:AddCategory({
+			["label"] = "LID_WHISPERSECTION",
+			["key"] = "FOREVER_WHISPER_SETTINGS",
+			["search"] = "WHISPER"
+		})
+		LfgUtils.ForeverWhisper:AddOptions(settingsWindow, true)
+	end
 	AddFilterLayouts()
 	settingsWindow:ResumeLayout()
 	LfgUtils:AddSlash("lfgutils", function() LfgUtils:ToggleSettings() end)
