@@ -91,7 +91,9 @@ local browseState = {
     ["filteredResults"] = {},
     ["overlayActive"] = false,
     ["restricted"] = false,
-    ["languageSearching"] = false
+    ["languageSearching"] = false,
+    ["searchQuery"] = "",
+    ["searchBox"] = nil
 }
 local configuredEntries = setmetatable({}, {["__mode"] = "k"})
 local Filter = {}
@@ -251,6 +253,54 @@ local function GetMembersInActivityZone(resultID, resultInfo)
     return members
 end
 
+local function ParseSearchTerms(text)
+    if IsSecret(text) or type(text) ~= "string" or text == "" then return nil end
+    local terms = {}
+    for term in string.gmatch(string.lower(text), "%S+") do
+        table.insert(terms, term)
+    end
+
+    if #terms == 0 then return nil end
+
+    return terms
+end
+
+local function TextContains(value, term)
+    if IsSecret(value) or type(value) ~= "string" or value == "" then return false end
+
+    return string.find(string.lower(value), term, 1, true) ~= nil
+end
+
+local function MatchesSearchTerm(resultID, resultInfo, term, members)
+    if TextContains(resultInfo.comment, term) then return true end
+    if TextContains(resultInfo.leaderName, term) then return true end
+    if C_LFGList.GetSearchResultLeaderInfo then
+        local leaderInfo = C_LFGList.GetSearchResultLeaderInfo(resultID)
+        if leaderInfo and TextContains(leaderInfo.name, term) then return true end
+    end
+
+    for _, memberInfo in ipairs(members) do
+        if TextContains(memberInfo.name, term) then return true end
+    end
+
+    if C_LFGList.GetActivityInfoTable then
+        for _, activityID in ipairs(resultInfo.activityIDs or {}) do
+            local activityInfo = C_LFGList.GetActivityInfoTable(activityID)
+            if activityInfo and (TextContains(activityInfo.fullName, term) or TextContains(activityInfo.shortName, term)) then return true end
+        end
+    end
+
+    return false
+end
+
+local function MatchesSearch(resultID, resultInfo, terms, members)
+    for _, term in ipairs(terms) do
+        if not MatchesSearchTerm(resultID, resultInfo, term, members) then return false end
+    end
+
+    return true
+end
+
 local function GetFilterState()
     return {
         ["checkPlaystyle"] = LfgUtils:IsFilterSectionShown(LAYOUT, "PLAYSTYLE"),
@@ -259,7 +309,8 @@ local function GetFilterState()
         ["checkLevel"] = LfgUtils:IsFilterSectionShown(LAYOUT, "LEVEL"),
         ["minLevel"] = LfgUtils:GetConfig("FOREVER_LEVEL_MIN", 1),
         ["maxLevel"] = LfgUtils:GetConfig("FOREVER_LEVEL_MAX", MAX_LEVEL),
-        ["nearOnly"] = LfgUtils:IsFilterSectionShown(LAYOUT, "LOCATION") and LfgUtils:GetConfig("FOREVER_NEARONLY", false)
+        ["nearOnly"] = LfgUtils:IsFilterSectionShown(LAYOUT, "LOCATION") and LfgUtils:GetConfig("FOREVER_NEARONLY", false),
+        ["searchTerms"] = ParseSearchTerms(browseState.searchQuery)
     }
 end
 
@@ -336,16 +387,25 @@ local function MatchesResult(resultID, state)
     if state.nearOnly and not resultInfo.hasSelf and #GetMembersInActivityZone(resultID, resultInfo) == 0 then return false end
     local numMembers = resultInfo.numMembers or 1
     local isSolo = numMembers == 1
+    local members = state.searchTerms and {} or nil
     local foundMember = false
+    local matchedMember = false
     for memberIndex = 1, numMembers do
         local memberInfo = C_LFGList.GetSearchResultPlayerInfo(resultID, memberIndex)
         if memberInfo then
             foundMember = true
-            if MatchesMember(memberInfo, state, isSolo) then return true end
+            if members then table.insert(members, memberInfo) end
+            if not matchedMember and MatchesMember(memberInfo, state, isSolo) then
+                matchedMember = true
+                if not members then return true end
+            end
         end
     end
 
-    return not foundMember
+    if foundMember and not matchedMember then return false end
+    if state.searchTerms and not resultInfo.hasSelf and not MatchesSearch(resultID, resultInfo, state.searchTerms, members) then return false end
+
+    return true
 end
 
 ApplyFilters = function()
@@ -635,6 +695,7 @@ local function UpdateVisibility()
         DockFilterWindow()
         filterWindow:Show()
     else
+        if browseState.searchBox then browseState.searchBox:ClearFocus() end
         filterWindow:Hide()
     end
 end
@@ -670,6 +731,86 @@ local function AddSortDropdown(label, key, default, noneValue, noneLabel)
     })
 end
 
+local function AddSearchHeader(win)
+    local header = win:AddHeader({["height"] = 32})
+    local box = CreateFrame("EditBox", "LfgUtilsForeverFilterSearch", header, "InputBoxTemplate")
+    box:SetPoint("LEFT", header, "LEFT", 9, 1)
+    box:SetPoint("RIGHT", header, "RIGHT", -3, 1)
+    box:SetHeight(24)
+    for _, region in pairs({box:GetRegions()}) do
+        if region:IsObjectType("Texture") then region:SetHeight(24) end
+    end
+
+    box:SetAutoFocus(false)
+    box:SetMaxLetters(100)
+    if box.SetTextInsets then box:SetTextInsets(0, 18, 0, 0) end
+    box.Hint = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    box.Hint:SetPoint("LEFT", box, "LEFT", 4, 0)
+    box.Hint:SetText(LfgUtils:Trans("LID_SEARCH"))
+    local clearButton = CreateFrame("Button", nil, box)
+    clearButton:SetSize(16, 16)
+    clearButton:SetPoint("RIGHT", box, "RIGHT", -4, 0)
+    clearButton:Hide()
+    local clearIcon = clearButton:CreateTexture(nil, "ARTWORK")
+    clearIcon:SetSize(12, 12)
+    clearIcon:SetPoint("CENTER")
+    if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("common-search-clearbutton") then
+        clearIcon:SetAtlas("common-search-clearbutton", false)
+    else
+        clearIcon:SetTexture("Interface\\FriendsFrame\\ClearBroadcastIcon")
+    end
+
+    clearIcon:SetAlpha(0.65)
+    clearButton:SetScript("OnEnter", function() clearIcon:SetAlpha(1) end)
+    clearButton:SetScript("OnLeave", function() clearIcon:SetAlpha(0.65) end)
+    clearButton:SetScript(
+        "OnClick",
+        function()
+            box:SetText("")
+            box:ClearFocus()
+        end
+    )
+    box.ClearButton = clearButton
+    local function HideTooltip(sel)
+        if GameTooltip and GameTooltip:GetOwner() == sel then GameTooltip:Hide() end
+    end
+
+    box:SetScript(
+        "OnEnter",
+        function(sel)
+            if not GameTooltip then return end
+            GameTooltip:SetOwner(sel, "ANCHOR_RIGHT")
+            GameTooltip:SetText(LfgUtils:Trans("LID_SEARCH"), 1, 1, 1)
+            GameTooltip:AddLine(LfgUtils:Trans("LID_FILTERSEARCHDESC"), nil, nil, nil, true)
+            GameTooltip:Show()
+        end
+    )
+    box:SetScript("OnLeave", HideTooltip)
+    box:SetScript("OnHide", HideTooltip)
+    box:SetScript(
+        "OnTextChanged",
+        function(sel)
+            local text = sel:GetText() or ""
+            box.Hint:SetShown(text == "")
+            clearButton:SetShown(text ~= "")
+            if text == browseState.searchQuery then return end
+            browseState.searchQuery = text
+            ApplyFilters()
+        end
+    )
+    box:SetScript(
+        "OnEscapePressed",
+        function(sel)
+            sel:SetText("")
+            sel:ClearFocus()
+        end
+    )
+    box:SetScript("OnEnterPressed", function(sel) sel:ClearFocus() end)
+    browseState.searchBox = box
+
+    return box
+end
+
 local function CreateFilterWindow()
     if filterWindow or not LFGParentFrame or not LFGBrowseFrame then return end
     browseFrame = LFGBrowseFrame
@@ -696,6 +837,7 @@ local function CreateFilterWindow()
         ["title"] = FILTER or "Filter"
     })
     if filterWindow.CloseButton then filterWindow.CloseButton:Hide() end
+    AddSearchHeader(filterWindow)
     LfgUtils:AddSettingsFooter(filterWindow)
     filterWindow:SuspendLayout()
     AddSection("LANGUAGE")
