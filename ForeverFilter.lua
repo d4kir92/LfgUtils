@@ -24,6 +24,7 @@ local LAYOUT = {
         {["key"] = "CLASSES", ["label"] = CLASS or "Class"},
         {["key"] = "LEVEL", ["label"] = LEVEL or "Level"},
         {["key"] = "LOCATION", ["label"] = "LID_FILTERLOCATION"},
+        {["key"] = "COMMENT", ["label"] = "LID_FILTERCOMMENT"},
         {["key"] = "SORTING", ["label"] = "LID_FILTERSORTING"},
         {["key"] = "WHISPER", ["label"] = "LID_WHISPERSECTION", ["hidden"] = true}
     }
@@ -35,6 +36,7 @@ local SORT_CHOICES = {
 }
 local ZONE_ICON_ATLAS = "Waypoint-MapPin-ChatIcon"
 local ZONE_ICON_FALLBACK = "Interface\\Icons\\INV_Misc_Map_01"
+local COMMENT_ICON_TEXTURE = "Interface\\GossipFrame\\GossipGossipIcon"
 local ZONE_TOOLTIP_ICON_SIZE = 16
 local ZONE_TOOLTIP_BOTTOM = 12
 local ZONE_TOOLTIP_MAX_WIDTH = 320
@@ -271,16 +273,23 @@ local function TextContains(value, term)
     return string.find(string.lower(value), term, 1, true) ~= nil
 end
 
+local function HasComment(resultInfo)
+    if not resultInfo or IsResultSecret(resultInfo) then return false end
+    local comment = resultInfo.comment
+    if IsSecret(comment) or type(comment) ~= "string" then return false end
+
+    return comment ~= ""
+end
+
 local function MatchesSearchTerm(resultID, resultInfo, term, members)
-    if TextContains(resultInfo.comment, term) then return true end
     if TextContains(resultInfo.leaderName, term) then return true end
     if C_LFGList.GetSearchResultLeaderInfo then
         local leaderInfo = C_LFGList.GetSearchResultLeaderInfo(resultID)
-        if leaderInfo and TextContains(leaderInfo.name, term) then return true end
+        if leaderInfo and (TextContains(leaderInfo.name, term) or TextContains(leaderInfo.areaName, term)) then return true end
     end
 
     for _, memberInfo in ipairs(members) do
-        if TextContains(memberInfo.name, term) then return true end
+        if TextContains(memberInfo.name, term) or TextContains(memberInfo.areaName, term) then return true end
     end
 
     if C_LFGList.GetActivityInfoTable then
@@ -310,6 +319,7 @@ local function GetFilterState()
         ["minLevel"] = LfgUtils:GetConfig("FOREVER_LEVEL_MIN", 1),
         ["maxLevel"] = LfgUtils:GetConfig("FOREVER_LEVEL_MAX", MAX_LEVEL),
         ["nearOnly"] = LfgUtils:IsFilterSectionShown(LAYOUT, "LOCATION") and LfgUtils:GetConfig("FOREVER_NEARONLY", false),
+        ["hasCommentOnly"] = LfgUtils:IsFilterSectionShown(LAYOUT, "COMMENT") and LfgUtils:GetConfig("FOREVER_HASCOMMENT", false),
         ["searchTerms"] = ParseSearchTerms(browseState.searchQuery)
     }
 end
@@ -385,6 +395,7 @@ local function MatchesResult(resultID, state)
     local playstyle = tonumber(resultInfo.generalPlaystyle) or 0
     if state.checkPlaystyle and not resultInfo.hasSelf and playstyle > 0 and not LfgUtils:GetConfig("FOREVER_PLAYSTYLE_" .. playstyle, true) then return false end
     if state.nearOnly and not resultInfo.hasSelf and #GetMembersInActivityZone(resultID, resultInfo) == 0 then return false end
+    if state.hasCommentOnly and not resultInfo.hasSelf and not HasComment(resultInfo) then return false end
     local numMembers = resultInfo.numMembers or 1
     local isSolo = numMembers == 1
     local members = state.searchTerms and {} or nil
@@ -594,6 +605,28 @@ local function UpdateSearchEntryZoneIcon(entry)
     entry.LfgUtilsZoneIcon:Show()
 end
 
+local function UpdateSearchEntryCommentIcon(entry)
+    if not entry or not entry.resultID or not entry.ActivityName then return end
+    local resultInfo = C_LFGList.GetSearchResultInfo(entry.resultID)
+    if not HasComment(resultInfo) then
+        if entry.LfgUtilsCommentIcon then entry.LfgUtilsCommentIcon:Hide() end
+
+        return
+    end
+
+    if not entry.LfgUtilsCommentIcon then
+        entry.LfgUtilsCommentIcon = entry:CreateTexture(nil, "OVERLAY")
+        entry.LfgUtilsCommentIcon:SetSize(14, 14)
+        entry.LfgUtilsCommentIcon:SetTexture(COMMENT_ICON_TEXTURE)
+    end
+
+    local anchor = entry.LfgUtilsZoneIcon and entry.LfgUtilsZoneIcon:IsShown() and entry.LfgUtilsZoneIcon or entry.ActivityName
+    entry.LfgUtilsCommentIcon:ClearAllPoints()
+    entry.LfgUtilsCommentIcon:SetPoint("LEFT", anchor, "RIGHT", 3, 0)
+    entry.LfgUtilsCommentIcon:SetDesaturated(resultInfo.isDelisted == true)
+    entry.LfgUtilsCommentIcon:Show()
+end
+
 local function GetZoneTooltipText(resultInfo, members)
     local text = LfgUtils:Trans("LID_NEARDUNGEON")
     if (resultInfo.numMembers or 1) == 1 then return text end
@@ -651,6 +684,7 @@ local function HookRoleColors()
     roleColorHooked = true
     hooksecurefunc("LFGBrowseSearchEntry_Update", UpdateSearchEntryRoleColors)
     hooksecurefunc("LFGBrowseSearchEntry_Update", UpdateSearchEntryZoneIcon)
+    hooksecurefunc("LFGBrowseSearchEntry_Update", UpdateSearchEntryCommentIcon)
     if LFGBrowseSearchEntryTooltip_UpdateAndShow then hooksecurefunc("LFGBrowseSearchEntryTooltip_UpdateAndShow", UpdateTooltipZone) end
 end
 
@@ -879,6 +913,15 @@ local function CreateFilterWindow()
         ["value"] = LfgUtils:GetConfig("FOREVER_NEARONLY", false),
         ["func"] = function(value)
             LfgUtils:SetConfig("FOREVER_NEARONLY", value)
+            ApplyFilters(browseFrame)
+        end
+    })
+    AddSection("COMMENT")
+    filterWindow:AddCheckbox({
+        ["label"] = "LID_FILTERHASCOMMENT",
+        ["value"] = LfgUtils:GetConfig("FOREVER_HASCOMMENT", false),
+        ["func"] = function(value)
+            LfgUtils:SetConfig("FOREVER_HASCOMMENT", value)
             ApplyFilters(browseFrame)
         end
     })
