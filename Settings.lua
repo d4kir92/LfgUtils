@@ -98,6 +98,7 @@ function LfgUtils:InitSettings()
 
 	settingsWindow:SuspendLayout()
 	settingsWindow:AddSearch()
+	settingsWindow:AddDiscordFooter("https://discord.gg/nNeqnEyK6j")
 	local hasLFGList = C_LFGList and C_LFGList.GetApplicantMemberInfo
 	if hasLFGList then
 		settingsWindow:AddCategory({
