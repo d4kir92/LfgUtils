@@ -166,6 +166,8 @@ function LfgUtils:AddSettingsFooter(win)
 	button:SetSize(button:GetTextWidth() + 24, 20)
 	button:SetPoint("LEFT", footer, "LEFT", 8, 0)
 	button:SetScript("OnClick", function() LfgUtils:ShowSettings() end)
+	if win.SkinButton then win:SkinButton(button) end
+	footer.SettingsButton = button
 
 	return button
 end

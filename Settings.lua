@@ -1,7 +1,8 @@
 local _, LfgUtils = ...
 local ICON = LfgUtils:GetAddonIcon()
-local DEFAULT_WIDTH = 420
-local DEFAULT_HEIGHT = 340
+local DEFAULT_WIDTH = 660
+local DEFAULT_HEIGHT = 460
+local ADDED = "2026-12-28"
 local settingsWindow = nil
 
 local function AddCheckbox(key, default)
@@ -44,7 +45,10 @@ local function AddFilterLayouts()
 	settingsWindow:AddCategory({
 		["label"] = "LID_FILTERCATEGORIES",
 		["key"] = "FILTERCATEGORIES",
-		["search"] = "FILTERCATEGORIES"
+		["search"] = "FILTERCATEGORIES",
+		["level"] = 1,
+		["navIcon"] = "Interface\\Icons\\INV_Misc_Spyglass_03",
+		["navSection"] = "LID_NAV_FILTERS"
 	})
 	if #layouts == 1 then
 		AddLayoutList(layouts[1], "LID_FILTERCATEGORIES")
@@ -79,21 +83,47 @@ function LfgUtils:InitSettings()
 	LfgUtilsGlobalDB = LfgUtilsGlobalDB or {}
 	LfgUtils:SetVersion()
 	LfgUtils:SetAppendTab(LfgUtilsGlobalDB)
+	LfgUtils:InitLanguage({
+		["getDB"] = function()
+			LfgUtilsGlobalDB = LfgUtilsGlobalDB or {}
+			return LfgUtilsGlobalDB
+		end
+	})
+	LfgUtils:InitAddonDesign({
+		["getDB"] = function()
+			LfgUtilsGlobalDB = LfgUtilsGlobalDB or {}
+			return LfgUtilsGlobalDB
+		end,
+		["default"] = "modern"
+	})
+	local title = format("|T%s:16:16:0:0|t LFG Utils v%s", ICON, LfgUtils:GetAddonVersion())
 	settingsWindow = LfgUtils:CreateUIWindow({
 		["name"] = "LfgUtilsSettings",
 		["modern"] = true,
 		["pTab"] = {"CENTER"},
-		["width"] = LfgUtils:GetConfig("WINDOWWIDTH", DEFAULT_WIDTH),
+		["navigation"] = "pages",
+		["navWidth"] = 192,
+		["design"] = LfgUtils:GetDesign(),
+		["width"] = math.max(LfgUtils:GetConfig("WINDOWWIDTH", DEFAULT_WIDTH), 580),
 		["height"] = LfgUtils:GetConfig("WINDOWHEIGHT", DEFAULT_HEIGHT),
-		["minWidth"] = 340,
-		["minHeight"] = 260,
+		["minWidth"] = 580,
+		["minHeight"] = 300,
 		["onResize"] = function(width, height)
 			LfgUtils:SetConfig("WINDOWWIDTH", width)
 			LfgUtils:SetConfig("WINDOWHEIGHT", height)
 		end,
 		["getCollapsed"] = function(key) return LfgUtils:GetCollapsed(key) end,
 		["setCollapsed"] = function(key, value) LfgUtils:SetCollapsed(key, value) end,
-		["title"] = format("|T%d:16:16:0:0|t LFG Utils v%s", ICON, LfgUtils:GetAddonVersion())
+		["title"] = title
+	})
+
+	LfgUtilsGlobalDB["WHATSNEW"] = LfgUtilsGlobalDB["WHATSNEW"] or {}
+	LfgUtils.WhatsNew = LfgUtils:CreateUIWhatsNew({
+		["name"] = "LfgUtilsWhatsNew",
+		["title"] = title,
+		["db"] = LfgUtilsGlobalDB["WHATSNEW"],
+		["since"] = ADDED,
+		["getSettings"] = function() return settingsWindow end
 	})
 
 	settingsWindow:SuspendLayout()
@@ -104,30 +134,85 @@ function LfgUtils:InitSettings()
 		settingsWindow:AddCategory({
 			["label"] = "LID_LOOKINGFORGROUP",
 			["key"] = "LOOKINGFORGROUP",
-			["search"] = "LOOKINGFORGROUP"
+			["search"] = "LOOKINGFORGROUP",
+			["level"] = 1,
+			["navIcon"] = "Interface\\Icons\\INV_Misc_GroupLooking",
+			["navSection"] = "LID_NAV_FEATURES"
 		})
 		AddCheckbox("LFGSHOWLANGUAGEFLAG")
 		AddCheckbox("LFGSHOWCLASSICON")
+		if LfgUtils:GetWoWBuild() == "RETAIL" and not LfgUtils:IsForever() then AddCheckbox("LFGQUICKAPPLY", true) end
 		local hasMythicScore = C_LFGList.GetApplicantDungeonScoreForListing and C_ChallengeMode and C_ChallengeMode.GetDungeonScoreRarityColor
 		if hasMythicScore then
+			settingsWindow:AddCategory({
+				["label"] = "LID_FILTERRATING",
+				["key"] = "LFG_SCORES",
+				["search"] = "SCORE RATING KEY",
+				["level"] = 2
+			})
 			AddCheckbox("LFGSHOWOVERALLSCORE")
 			AddCheckbox("LFGSHOWDUNGEONSCORE")
 			AddCheckbox("LFGSHOWDUNGEONKEY")
 		end
-
-		if LfgUtils:GetWoWBuild() == "RETAIL" and not LfgUtils:IsForever() then AddCheckbox("LFGQUICKAPPLY", true) end
 	end
 	if LfgUtils.ForeverWhisper then
 		settingsWindow:AddCategory({
 			["label"] = "LID_WHISPERSECTION",
 			["key"] = "FOREVER_WHISPER_SETTINGS",
-			["search"] = "WHISPER"
+			["search"] = "WHISPER",
+			["level"] = 1,
+			["navIcon"] = "Interface\\Icons\\INV_Letter_15",
+			["navSection"] = "LID_NAV_SOCIAL"
 		})
 		LfgUtils.ForeverWhisper:AddOptions(settingsWindow, true)
 	end
 	AddFilterLayouts()
+	settingsWindow:AddCategory({
+		["label"] = "LID_GENERAL",
+		["key"] = "GENERAL",
+		["search"] = "GENERAL",
+		["level"] = 1,
+		["navIcon"] = "Interface\\Icons\\Trade_Engineering",
+		["navSection"] = "LID_NAV_ADDON"
+	})
+	settingsWindow:AddAddonGeneralSettings({
+		["getDB"] = function()
+			LfgUtilsGlobalDB = LfgUtilsGlobalDB or {}
+			return LfgUtilsGlobalDB
+		end,
+		["designAdded"] = ADDED,
+		["mmBtnName"] = "LfgUtils",
+		["mmBtnKey"] = "MMBTN",
+		["mmBtnAdded"] = ADDED,
+		["compAdded"] = ADDED,
+		["whatsNew"] = LfgUtils.WhatsNew,
+		["whatsNewAdded"] = ADDED
+	})
 	settingsWindow:ResumeLayout()
+	LfgUtils:CreateMinimapButton({
+		["name"] = "LfgUtils",
+		["icon"] = ICON,
+		["dbtab"] = LfgUtilsGlobalDB,
+		["dbkey"] = "MMBTN",
+		["addoncompEnabled"] = LfgUtilsGlobalDB["ADDONCOMPARTMENT"] ~= false,
+		["vTT"] = {
+			{format("|T%s:16:16:0:0|t LFG Utils", ICON), "v" .. LfgUtils:GetAddonVersion()},
+			{LfgUtils:Trans("LID_LEFTCLICK"), LfgUtils:Trans("LID_OPENSETTINGS")},
+			{LfgUtils:Trans("LID_RIGHTCLICK"), LfgUtils:Trans("LID_OPENSETTINGS")},
+			{LfgUtils:Trans("LID_SHIFTRIGHTCLICK"), LfgUtils:Trans("LID_HIDEMINIMAPBUTTON")}
+		},
+		["funcL"] = function() LfgUtils:ToggleSettings() end,
+		["funcR"] = function() LfgUtils:ToggleSettings() end,
+		["funcSR"] = function()
+			LfgUtils:SetConfig("MMBTN", false)
+			LfgUtils:HideMMBtn("LfgUtils")
+			LfgUtils:MSG("Minimap Button is now hidden.")
+		end
+	})
 	LfgUtils:AddSlash("lfgutils", function() LfgUtils:ToggleSettings() end)
+	LfgUtils:After(2, function()
+		if not InCombatLockdown() and LfgUtils.WhatsNew then LfgUtils.WhatsNew:ShowIfNew() end
+	end, "LfgUtilsWhatsNew")
 end
 
 local loader = CreateFrame("Frame")

@@ -1301,6 +1301,7 @@ local function CreatePanel(category)
     panel.win = LfgUtils:CreateUIWindow({
         ["name"] = "LfgUtilsFilter" .. CATEGORIES[category].key,
         ["modern"] = true,
+        ["design"] = LfgUtils.GetDesign and LfgUtils:GetDesign() or "modern",
         ["parent"] = UIParent,
         ["pTab"] = {"TOPLEFT", PVEFrame, "TOPRIGHT", -FILTER_OVERLAP, 0},
         ["width"] = LfgUtils:GetFilterWidth(FILTER_WIDTH) + FILTER_OVERLAP,

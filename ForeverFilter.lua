@@ -391,7 +391,8 @@ end
 
 local function MatchesResult(resultID, state)
     local resultInfo = C_LFGList.GetSearchResultInfo(resultID)
-    if not resultInfo then return true end
+    if not resultInfo or IsResultSecret(resultInfo) then return true end
+    if resultInfo.hasSelf and (resultInfo.isDelisted or (C_LFGList.HasActiveEntryInfo and not C_LFGList.HasActiveEntryInfo())) then return false end
     local playstyle = tonumber(resultInfo.generalPlaystyle) or 0
     if state.checkPlaystyle and not resultInfo.hasSelf and playstyle > 0 and not LfgUtils:GetConfig("FOREVER_PLAYSTYLE_" .. playstyle, true) then return false end
     if state.nearOnly and not resultInfo.hasSelf and #GetMembersInActivityZone(resultID, resultInfo) == 0 then return false end
@@ -856,6 +857,7 @@ local function CreateFilterWindow()
     filterWindow = LfgUtils:CreateUIWindow({
         ["name"] = "LfgUtilsForeverFilter",
         ["modern"] = true,
+        ["design"] = LfgUtils.GetDesign and LfgUtils:GetDesign() or "modern",
         ["parent"] = UIParent,
         ["pTab"] = {"TOPLEFT", LFGParentFrame, "TOPRIGHT", -FILTER_OVERLAP, 0},
         ["width"] = LfgUtils:GetFilterWidth(FILTER_WIDTH) + FILTER_OVERLAP,
@@ -1063,10 +1065,7 @@ end
 
 local function OnOverlayDelistClick()
     PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
-    if C_LFGList.HasActiveEntryInfo() then
-        C_LFGList.RemoveListing()
-        if LfgUtils.ForeverLanguage and LfgUtils.ForeverLanguage.Search then LfgUtils.ForeverLanguage:Search() end
-    end
+    if C_LFGList.HasActiveEntryInfo() then C_LFGList.RemoveListing() end
 end
 
 local function ConfigureOverlayEntry(entry)
@@ -1419,11 +1418,25 @@ local function InstallOverlayEvents()
     events:RegisterEvent("PLAYER_ENTERING_WORLD")
     events:RegisterEvent("ZONE_CHANGED_NEW_AREA")
     events:RegisterEvent("LFG_LIST_SEARCH_RESULT_UPDATED")
+    events:RegisterEvent("LFG_LIST_ACTIVE_ENTRY_UPDATE")
     events:SetScript(
         "OnEvent",
         function(_, event, resultID)
+            if event == "LFG_LIST_ACTIVE_ENTRY_UPDATE" then
+                if browseState.overlayActive and browseOverlay and browseFrame and browseFrame:IsVisible() and not AreResultsSecret(browseState.unfilteredResults) then ApplyFilters() end
+
+                return
+            end
+
             if event == "LFG_LIST_SEARCH_RESULT_UPDATED" then
                 if not browseState.overlayActive or not browseOverlay or AreResultsSecret(browseState.unfilteredResults) then return end
+                local updatedInfo = resultID ~= nil and C_LFGList.GetSearchResultInfo(resultID) or nil
+                if updatedInfo and not IsResultSecret(updatedInfo) and updatedInfo.hasSelf and updatedInfo.isDelisted then
+                    ApplyFilters()
+
+                    return
+                end
+
                 ValidateOverlaySelection()
                 browseOverlay.ScrollBox:ForEachFrame(
                     function(entryFrame)

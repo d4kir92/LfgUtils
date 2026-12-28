@@ -170,8 +170,39 @@ function Language:GetActivities(categoryID)
     return activities
 end
 
+local function IsSecret(value)
+    return issecretvalue ~= nil and issecretvalue(value) == true
+end
+
+local function IsRestrictionTypeActive(restrictionType)
+    if restrictionType == nil or not C_RestrictedActions then return false end
+    local inactive = Enum and Enum.AddOnRestrictionState and Enum.AddOnRestrictionState.Inactive
+    if C_RestrictedActions.GetAddOnRestrictionState and inactive ~= nil then
+        local ok, state = pcall(C_RestrictedActions.GetAddOnRestrictionState, restrictionType)
+        if not ok or IsSecret(state) then return true end
+        if state ~= nil then return state ~= inactive end
+    end
+
+    if C_RestrictedActions.IsAddOnRestrictionActive then
+        local ok, active = pcall(C_RestrictedActions.IsAddOnRestrictionActive, restrictionType)
+        if not ok or IsSecret(active) then return true end
+
+        return active == true
+    end
+
+    return false
+end
+
+function Language:IsRestricted()
+    if InCombatLockdown and InCombatLockdown() then return true end
+    local types = Enum and Enum.AddOnRestrictionType
+    if not types then return false end
+
+    return IsRestrictionTypeActive(types.Combat) or IsRestrictionTypeActive(types.Encounter) or IsRestrictionTypeActive(types.ChallengeMode) or IsRestrictionTypeActive(types.PvPMatch)
+end
+
 function Language:CanSearch()
-    if not self.browseFrame or not self.browseFrame:IsVisible() or self.searching then return false end
+    if not self.browseFrame or not self.browseFrame:IsVisible() or self.searching or self:IsRestricted() then return false end
     local refresh = self.browseFrame.RefreshButton
     if refresh and not refresh:IsEnabled() then return false end
 
@@ -211,8 +242,9 @@ end
 
 function Language:UpdateButton()
     if not self.button then return end
-    self.button:SetShown(self:GetMode() ~= "DEFAULT")
-    self.button:SetEnabled(not self.searching and self:CanSearch())
+    local restricted = self:IsRestricted()
+    self.button:SetShown(self:GetMode() ~= "DEFAULT" and not restricted)
+    self.button:SetEnabled(not self.searching and not restricted and self:CanSearch())
 end
 
 function Language:OnButtonEnter()
@@ -340,5 +372,8 @@ function Language:Install(browseFrame)
     local events = CreateFrame("Frame")
     events:RegisterEvent("LFG_LIST_SEARCH_RESULTS_RECEIVED")
     events:RegisterEvent("LFG_LIST_SEARCH_FAILED")
+    events:RegisterEvent("PLAYER_REGEN_DISABLED")
+    events:RegisterEvent("PLAYER_REGEN_ENABLED")
+    if C_RestrictedActions then pcall(events.RegisterEvent, events, "ADDON_RESTRICTION_STATE_CHANGED") end
     events:SetScript("OnEvent", function(_, event) Language:OnEvent(event) end)
 end
