@@ -115,10 +115,13 @@ local function IsResultSecret(resultInfo)
 end
 
 local function AreResultsSecret(results)
-    local resultID = results and results[1]
-    if resultID == nil or IsSecret(resultID) then return resultID ~= nil end
+    for _, resultID in ipairs(results or {}) do
+        if IsSecret(resultID) then return true end
+        local info = C_LFGList.GetSearchResultInfo(resultID)
+        if info then return IsResultSecret(info) end
+    end
 
-    return IsResultSecret(C_LFGList.GetSearchResultInfo(resultID))
+    return false
 end
 
 local function GetAvailableClasses()
@@ -1380,6 +1383,57 @@ local function SyncResultsFromBlizzard(frame)
     ApplyFilters()
 end
 
+local function CanSortWithBlizzard()
+    if not LFGBrowseUtil_SortSearchResults then return false end
+    if C_LFGListRoles and C_LFGListRoles.GetRoles then
+        local ok, roles = pcall(C_LFGListRoles.GetRoles)
+        if not ok or IsSecret(roles) or type(roles) ~= "table" then return false end
+    end
+
+    return true
+end
+
+local function SortResultsFallback(results)
+    local inGroup = IsInGroup and IsInGroup() == true
+    local meta = {}
+    for index, resultID in ipairs(results) do
+        local info = C_LFGList.GetSearchResultInfo(resultID)
+        local readable = info ~= nil and not IsResultSecret(info)
+        local hasSelf = readable and info.hasSelf == true
+        local isSolo = readable and (info.numMembers or 1) == 1
+        local age = readable and not IsSecret(info.age) and tonumber(info.age) or 0
+        meta[resultID] = {
+            ["group"] = hasSelf and 0 or ((isSolo == inGroup) and 1 or 2),
+            ["age"] = age,
+            ["order"] = index
+        }
+    end
+
+    table.sort(
+        results,
+        function(a, b)
+            local ma = meta[a]
+            local mb = meta[b]
+            if ma.group ~= mb.group then return ma.group < mb.group end
+            if ma.age ~= mb.age then return ma.age > mb.age end
+
+            return ma.order < mb.order
+        end
+    )
+end
+
+local function SortBlizzardResults(results)
+    if #results <= 1 then return results end
+    if CanSortWithBlizzard() then
+        local sorted = CopyResults(results)
+        if pcall(LFGBrowseUtil_SortSearchResults, sorted) then return sorted end
+    end
+
+    SortResultsFallback(results)
+
+    return results
+end
+
 local function SyncResultsFromAPI()
     if not C_LFGList or not C_LFGList.GetFilteredSearchResults then return end
     local _, results = C_LFGList.GetFilteredSearchResults()
@@ -1390,9 +1444,7 @@ local function SyncResultsFromAPI()
         return
     end
 
-    local copy = CopyResults(results)
-    if LFGBrowseUtil_SortSearchResults then LFGBrowseUtil_SortSearchResults(copy) end
-    browseState.unfilteredResults = copy
+    browseState.unfilteredResults = SortBlizzardResults(CopyResults(results))
     ApplyFilters()
 end
 
